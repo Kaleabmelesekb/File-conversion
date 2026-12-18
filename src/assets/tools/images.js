@@ -43,8 +43,32 @@ async function toBlob(file, type, quality) {
   return blob;
 }
 
-/** Puts an image into the PDF the best way: as it is when possible. */
-async function embed(out, file) {
+/** Decodes an image upright and draws it no larger than `maxSide` pixels on its longest side. */
+async function shrink(file, maxSide) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bmp.width * k));
+  c.height = Math.max(1, Math.round(bmp.height * k));
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+  c.width = c.height = 0;
+  return blob;
+}
+
+/**
+ * Puts an image into the PDF. With `maxSide` set, big photos are shrunk first so that
+ * 30 phone photos do not make a 600 MB file that a phone cannot hold in memory.
+ */
+async function embed(out, file, maxSide) {
+  if (maxSide && file.size > 1_500_000) {
+    return out.embedJpg(new Uint8Array(await (await shrink(file, maxSide)).arrayBuffer()));
+  }
   const bytes = await readBytes(file);
   const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
   const isPng = bytes[0] === 0x89 && bytes[1] === 0x50;
@@ -63,6 +87,7 @@ export function imagesToPdf(extra = {}) {
     accept: 'image/*', multiple: true, min: 1,
     dropLabel: 'Drop images here', pickLabel: 'Choose images', button: 'Create PDF',
     options: [
+      { id: 'quality', label: 'Photo size', type: 'select', default: 'web', hint: 'Original keeps every pixel but can make a huge PDF that a phone cannot handle.', choices: [['web', 'Reduced, good for sharing (recommended)'], ['original', 'Original, largest file']] },
       { id: 'size', label: 'Page size', type: 'select', default: 'a4', choices: [['a4', 'A4'], ['letter', 'US Letter'], ['fit', 'Same as the image']] },
       { id: 'orientation', label: 'Orientation', type: 'select', default: 'auto', choices: [['auto', 'Match each image'], ['portrait', 'Portrait'], ['landscape', 'Landscape']], showIf: (o) => o.size !== 'fit' },
       { id: 'margin', label: 'Margin', type: 'select', default: 'none', choices: [['none', 'None'], ['small', 'Small'], ['big', 'Big']], showIf: (o) => o.size !== 'fit' },
@@ -73,7 +98,7 @@ export function imagesToPdf(extra = {}) {
       for (let i = 0; i < files.length; i++) {
         let img;
         try {
-          img = await embed(out, files[i]);
+          img = await embed(out, files[i], opts.quality === 'original' ? 0 : 2480);
         } catch {
           throw new UserError(`"${files[i].name}" could not be read as an image.`);
         }
@@ -92,6 +117,7 @@ export function imagesToPdf(extra = {}) {
           out.addPage([pw, ph]).drawImage(img, { x: (pw - w) / 2, y: (ph - hh) / 2, width: w, height: hh });
         }
         progress((i + 1) / files.length, `Added ${i + 1} of ${files.length}`);
+        await new Promise((r) => setTimeout(r)); // let the page redraw between photos
       }
       return [{ name: extra.name || 'images.pdf', blob: pdfBlob(await out.save()), note: `${files.length} page${files.length === 1 ? '' : 's'}` }];
     },
