@@ -18,15 +18,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # This repository uses Git's SHA-256 format, which actions/checkout cannot read, so clone by hand.
+      - name: Get the code
+        run: git clone --depth 1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" site
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: node build.mjs
+        working-directory: site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: dist
+          path: site/dist
 
   deploy:
     needs: build
